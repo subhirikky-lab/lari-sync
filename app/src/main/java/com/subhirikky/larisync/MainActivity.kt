@@ -20,14 +20,24 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -55,20 +65,27 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -81,8 +98,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -171,30 +191,27 @@ fun LariSyncApp(authCode: MutableState<String?>) {
     }
 
     LariTheme {
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(Bg)
-                .statusBarsPadding()
-        ) {
-            BackHandler(enabled = !rec.recording && screen != Screen.Home) { screen = Screen.Home }
-            if (rec.recording) {
-                RecordingScreen(rec) {
-                    val id = rec.runId
-                    RunRecorderService.stop(ctx)
-                    refresh++
-                    if (id != null) screen = Screen.Detail(id)
-                }
-            } else {
-                when (val s = screen) {
-                    is Screen.Home -> HomeScreen(store, strava, refresh,
-                        onStart = { RunRecorderService.start(ctx) },
-                        onOpen = { screen = Screen.Detail(it) },
-                        onSetup = { screen = Screen.Setup })
-                    is Screen.Setup -> SetupScreen(strava, refresh) { screen = Screen.Home }
-                    is Screen.Detail -> DetailScreen(s.id, store, strava,
-                        onBack = { refresh++; screen = Screen.Home },
-                        onSetup = { screen = Screen.Setup })
+        Aurora(tint = if (rec.recording) Hot else Purple) {
+            Box(Modifier.fillMaxSize().statusBarsPadding()) {
+                BackHandler(enabled = !rec.recording && screen != Screen.Home) { screen = Screen.Home }
+                if (rec.recording) {
+                    RecordingScreen(rec) {
+                        val id = rec.runId
+                        RunRecorderService.stop(ctx)
+                        refresh++
+                        if (id != null) screen = Screen.Detail(id)
+                    }
+                } else {
+                    when (val s = screen) {
+                        is Screen.Home -> HomeScreen(store, strava, refresh,
+                            onStart = { RunRecorderService.start(ctx) },
+                            onOpen = { screen = Screen.Detail(it) },
+                            onSetup = { screen = Screen.Setup })
+                        is Screen.Setup -> SetupScreen(strava, refresh) { screen = Screen.Home }
+                        is Screen.Detail -> DetailScreen(s.id, store, strava,
+                            onBack = { refresh++; screen = Screen.Home },
+                            onSetup = { screen = Screen.Setup })
+                    }
                 }
             }
         }
@@ -202,7 +219,7 @@ fun LariSyncApp(authCode: MutableState<String?>) {
 }
 
 // ======================================================================
-// HOME
+// GPS STATUS
 // ======================================================================
 
 data class GpsStatus(val acc: Float? = null, val sats: Int = 0, val used: Int = 0, val fixAt: Long = 0L)
@@ -248,6 +265,107 @@ fun rememberGpsStatus(enabled: Boolean): State<GpsStatus> {
 fun hasLocation(ctx: Context) =
     ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
+// ======================================================================
+// KOMPONEN VISUAL
+// ======================================================================
+
+/** Tombol bulat besar dengan cincin gradien berputar + denyut saat siap. */
+@Composable
+fun GasButton(ready: Boolean, onClick: () -> Unit) {
+    val tr = rememberInfiniteTransition(label = "gas")
+    val rot by tr.animateFloat(0f, 360f, infiniteRepeatable(tween(3200, easing = LinearEasing)), label = "rot")
+    val pulse by tr.animateFloat(1f, 1.10f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "pulse")
+    Box(Modifier.size(230.dp), contentAlignment = Alignment.Center) {
+        if (ready) {
+            Box(
+                Modifier
+                    .size(230.dp)
+                    .graphicsLayer { scaleX = pulse; scaleY = pulse }
+                    .clip(CircleShape)
+                    .background(Brush.radialGradient(listOf(Lime.copy(alpha = 0.40f), Color.Transparent)))
+            )
+        }
+        Canvas(Modifier.size(196.dp)) {
+            rotate(if (ready) rot else 0f) {
+                drawCircle(
+                    brush = Brush.sweepGradient(
+                        if (ready) listOf(Lime, Purple, Pink, Lime)
+                        else listOf(Card2C, Mut.copy(alpha = 0.5f), Card2C)
+                    ),
+                    radius = size.minDimension / 2 - 6.dp.toPx(),
+                    style = Stroke(width = 10.dp.toPx())
+                )
+            }
+        }
+        Box(
+            Modifier
+                .size(162.dp)
+                .clip(CircleShape)
+                .background(
+                    if (ready) Brush.linearGradient(listOf(Lime, Mint))
+                    else Brush.linearGradient(listOf(Card2C, CardC))
+                )
+                .clickable(enabled = ready, onClick = onClick),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    if (ready) "GAS!" else "• • •",
+                    color = if (ready) Bg else Mut,
+                    fontSize = 42.sp, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic
+                )
+                Text(
+                    if (ready) "tap buat mulai" else "nunggu GPS",
+                    color = if (ready) Bg.copy(alpha = 0.7f) else Mut,
+                    fontSize = 13.sp, fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
+
+/** Peta mini rute (koordinat sudah dinormalisasi 0..1). */
+@Composable
+fun MiniRoute(pts: List<Pair<Float, Float>>, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        if (pts.size < 2) {
+            drawCircle(Mut.copy(alpha = 0.4f), radius = 4.dp.toPx(), center = center)
+            return@Canvas
+        }
+        val pad = 8.dp.toPx()
+        val w = size.width - 2 * pad
+        val h = size.height - 2 * pad
+        val p = Path()
+        pts.forEachIndexed { i, (x, y) ->
+            val px = pad + x * w
+            val py = pad + (1 - y) * h
+            if (i == 0) p.moveTo(px, py) else p.lineTo(px, py)
+        }
+        drawPath(p, Lime.copy(alpha = 0.25f), style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(p, Brush.linearGradient(listOf(Lime, Pink)), style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+fun thumbOf(pts: List<GpsPoint>): List<Pair<Float, Float>> {
+    val ok = pts.filter { !it.lat.isNaN() && it.acc <= 30f }
+    if (ok.size < 2) return emptyList()
+    val step = max(1, ok.size / 80)
+    val s = ok.filterIndexed { i, _ -> i % step == 0 }
+    val k = cos(Math.toRadians(s[0].lat))
+    val xs = s.map { it.lon * k }
+    val ys = s.map { it.lat }
+    val x0 = xs.min()
+    val y0 = ys.min()
+    val span = max(max(xs.max() - x0, ys.max() - y0), 1e-6)
+    val ox = (span - (xs.max() - x0)) / 2
+    val oy = (span - (ys.max() - y0)) / 2
+    return s.indices.map { i -> ((xs[i] - x0 + ox) / span).toFloat() to ((ys[i] - y0 + oy) / span).toFloat() }
+}
+
+// ======================================================================
+// HOME
+// ======================================================================
+
 @Composable
 fun HomeScreen(
     store: RunStore,
@@ -266,44 +384,66 @@ fun HomeScreen(
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { delay(1000); now = System.currentTimeMillis() } }
     val runs = remember(refresh) { store.list() }
+    val thumbs by produceState(initialValue = emptyMap<String, List<Pair<Float, Float>>>(), refresh) {
+        value = withContext(Dispatchers.IO) { runs.take(15).associate { it.id to thumbOf(store.points(it.id)) } }
+    }
     val acc = gps.acc
     val fresh = now - gps.fixAt < 5000
     val ready = granted && acc != null && acc <= 15f && fresh
+
+    val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+    val greet = when (hour) {
+        in 4..10 -> "Pagi"
+        in 11..14 -> "Siang"
+        in 15..17 -> "Sore"
+        else -> "Malam"
+    }
+    val name = strava.athlete.ifBlank { "runner" }
+    val weekAgo = System.currentTimeMillis() - 7L * 24 * 3600 * 1000
+    val week = runs.filter { it.start >= weekAgo }
+    val weekKm = week.sumOf { it.distM }
 
     Column(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(20.dp),
+            .padding(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        // header
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("LariSync", color = Ink, fontSize = 38.sp, fontWeight = FontWeight.Black)
-                Text("GPS dari HP, HR dari jam. No drama ⚡", color = Mut, fontSize = 14.sp)
+                Text("$greet, $name 👋", color = Mut, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                GradText("LariSync", 42.sp, colors = listOf(Lime, Mint, Purple), italic = true)
             }
             Box(
                 Modifier
-                    .size(48.dp)
+                    .size(50.dp)
                     .clip(CircleShape)
-                    .background(CardC)
+                    .background(CardC.copy(alpha = 0.8f))
+                    .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape)
                     .clickable(onClick = onSetup),
                 contentAlignment = Alignment.Center
             ) { Text("⚙️", fontSize = 22.sp) }
         }
 
-        if (!strava.connected) {
-            Box(Modifier.clickable(onClick = onSetup)) {
-                Pill("Strava belum nyambung → tap buat setup", Pink.copy(alpha = 0.18f), Pink)
-            }
-        } else {
-            Pill("Strava: ${strava.athlete.ifBlank { "nyambung" }} ✅", Lime.copy(alpha = 0.14f), Lime)
+        // ringkasan minggu ini
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            StatTile("km minggu ini", fmtKmNum(weekKm), Modifier.weight(1f), Lime, "🔥")
+            StatTile("lari minggu ini", week.size.toString(), Modifier.weight(1f), Pink, "🏃")
+            StatTile(
+                "Strava", if (strava.connected) "ON" else "OFF",
+                Modifier.weight(1f).clickable(onClick = onSetup),
+                if (strava.connected) Mint else Hot, "🔗"
+            )
         }
 
-        Panel {
+        // kartu GPS + tombol GAS
+        Glass {
             if (!granted) {
-                Text("Izinin lokasi dulu ya 📍", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Black)
-                Text("Biar HP bisa jadi antena GPS pas lari.", color = Mut, fontSize = 14.sp)
+                Text("📍", fontSize = 36.sp)
+                Text("Izinin lokasi dulu ya", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Black)
+                Text("Biar HP bisa jadi antena GPS pas kamu lari.", color = Mut, fontSize = 14.sp)
                 Spacer(Modifier.height(14.dp))
                 GlowButton("Kasih izin lokasi") {
                     val perms = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
@@ -311,71 +451,78 @@ fun HomeScreen(
                     launcher.launch(perms.toTypedArray())
                 }
             } else {
-                val title = when {
-                    ready -> "GPS siap, gas! ✅"
-                    acc != null && fresh -> "GPS hampir siap… 🛰️"
-                    else -> "Nyari sinyal GPS… 🛰️"
-                }
-                Text(title, color = if (ready) Lime else Ink, fontSize = 22.sp, fontWeight = FontWeight.Black)
-                Text(
-                    "Satelit dipakai ${gps.used}/${gps.sats} · akurasi " + (if (acc != null && fresh) "±${acc.roundToInt()} m" else "–"),
-                    color = Mut, fontSize = 14.sp
-                )
-                if (!ready) Text("Tips: berdiri di tempat terbuka 30–60 detik.", color = Mut, fontSize = 13.sp)
-                Spacer(Modifier.height(18.dp))
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Box(
-                        Modifier
-                            .size(170.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (ready) Brush.linearGradient(listOf(Lime, Purple))
-                                else Brush.linearGradient(listOf(Card2C, Card2C))
-                            )
-                            .clickable(enabled = ready, onClick = onStart),
-                        contentAlignment = Alignment.Center
-                    ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
                         Text(
-                            if (ready) "GAS!\n🏃" else "Tunggu\nGPS",
-                            color = if (ready) Bg else Mut,
-                            fontSize = 28.sp, fontWeight = FontWeight.Black, textAlign = TextAlign.Center
+                            when {
+                                ready -> "GPS siap, gas! ✅"
+                                acc != null && fresh -> "Dikit lagi… 🛰️"
+                                else -> "Nyari sinyal… 🛰️"
+                            },
+                            color = if (ready) Lime else Ink, fontSize = 20.sp, fontWeight = FontWeight.Black
+                        )
+                        Text(
+                            "${gps.used}/${gps.sats} satelit · " + (if (acc != null && fresh) "±${acc.roundToInt()} m" else "akurasi –"),
+                            color = Mut, fontSize = 13.sp
                         )
                     }
+                    SignalBars(if (fresh) gpsLevel(acc) else 0)
                 }
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(10.dp))
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    GasButton(ready, onStart)
+                }
                 Text(
-                    "Jangan lupa start lari di jam juga ⌚",
+                    if (ready) "Jangan lupa start lari di jam juga ⌚"
+                    else "Tips: berdiri di tempat terbuka 30–60 detik",
                     color = Mut, fontSize = 13.sp, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center
                 )
                 if (!ready) {
                     TextButton(onClick = onStart, modifier = Modifier.fillMaxWidth()) {
-                        Text("Mulai aja tanpa nunggu", color = Mut)
+                        Text("Mulai aja tanpa nunggu →", color = Mut)
                     }
                 }
             }
         }
 
-        Text("Riwayat lari", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Black)
+        // riwayat
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text("Riwayat lari", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Black, modifier = Modifier.weight(1f))
+            Text("${runs.size} rekaman", color = Mut, fontSize = 13.sp)
+        }
         if (runs.isEmpty()) {
-            Text("Belum ada rekaman. Lari dulu yuk 🔥", color = Mut)
+            Glass {
+                Text("Masih kosong nih 👀", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text("Lari pertama kamu bakal muncul di sini.", color = Mut, fontSize = 14.sp)
+            }
         }
         runs.forEach { r ->
             val date = SimpleDateFormat("EEE, d MMM · HH.mm", ID).format(Date(r.start))
+            val shape = RoundedCornerShape(24.dp)
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(CardC)
+                    .clip(shape)
+                    .background(CardC.copy(alpha = 0.80f))
+                    .border(1.dp, Color.White.copy(alpha = 0.08f), shape)
                     .clickable { onOpen(r.id) }
-                    .padding(16.dp),
+                    .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                MiniRoute(
+                    thumbs[r.id] ?: emptyList(),
+                    Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Card2C)
+                )
+                Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(date, color = Ink, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    Text("±" + fmtKm(r.distM) + " (GPS live)", color = Mut, fontSize = 13.sp)
+                    Text(fmtKm(r.distM), color = Ink, fontWeight = FontWeight.Black, fontSize = 20.sp)
+                    Text(date, color = Mut, fontSize = 13.sp)
                 }
-                if (r.stravaId > 0) Pill("Di Strava ✅", Lime.copy(alpha = 0.14f), Lime)
-                else Pill("Siap sync", Purple.copy(alpha = 0.2f), Purple)
+                if (r.stravaId > 0) Pill("✅ Strava", Lime.copy(alpha = 0.14f), Lime)
+                else Pill("Sync →", Purple.copy(alpha = 0.25f), Pink)
             }
         }
         Spacer(Modifier.height(30.dp))
@@ -390,52 +537,115 @@ fun HomeScreen(
 fun RecordingScreen(rec: RecState, onStop: () -> Unit) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { delay(500); now = System.currentTimeMillis() } }
-    var confirm by remember { mutableStateOf(false) }
     val elapsed = (now - rec.startMs) / 1000.0
     val pace = if (rec.recentSpeed > 0.5) 1000.0 / rec.recentSpeed else Double.NaN
     val gpsOk = now - rec.lastFixMs < 5000
     val acc = rec.acc
+    val kmIndex = floor(rec.distM / 1000).toInt() + 1
+    val kmFrac = ((rec.distM % 1000) / 1000).toFloat()
+
+    val tr = rememberInfiniteTransition(label = "live")
+    val blink by tr.animateFloat(1f, 0.25f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "blink")
+
+    // tahan untuk stop
+    val hold = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val stopNow by rememberUpdatedState(onStop)
 
     Column(
         Modifier
             .fillMaxSize()
             .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Pill("● LIVE", Hot.copy(alpha = 0.18f), Hot)
-            Spacer(Modifier.width(10.dp))
-            Pill(
-                if (gpsOk && acc != null) "GPS ±${acc.roundToInt()} m" else "GPS ilang sebentar…",
-                if (gpsOk) Lime.copy(alpha = 0.14f) else Pink.copy(alpha = 0.18f),
-                if (gpsOk) Lime else Pink
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Hot.copy(alpha = 0.18f))
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Text("● LIVE", color = Hot.copy(alpha = blink), fontSize = 13.sp, fontWeight = FontWeight.Black)
+            }
+            Spacer(Modifier.weight(1f))
+            Text(
+                if (gpsOk && acc != null) "±${acc.roundToInt()} m  " else "GPS ilang…  ",
+                color = if (gpsOk) Mut else Pink, fontSize = 13.sp
             )
+            SignalBars(if (gpsOk) gpsLevel(acc) else 0)
         }
-        Spacer(Modifier.height(10.dp))
-        Text("Waktu", color = Mut, fontSize = 14.sp)
-        Text(fmtDur(elapsed), color = Ink, fontSize = 72.sp, fontWeight = FontWeight.Black)
+
+        // cincin progres km
+        Box(Modifier.size(290.dp), contentAlignment = Alignment.Center) {
+            Canvas(Modifier.fillMaxSize()) {
+                val sw = 18.dp.toPx()
+                val r = size.minDimension / 2 - sw
+                drawCircle(Card2C.copy(alpha = 0.8f), radius = r, style = Stroke(width = sw))
+                rotate(-90f) {
+                    drawArc(
+                        brush = Brush.sweepGradient(listOf(Lime, Mint, Purple, Pink, Lime)),
+                        startAngle = 0f,
+                        sweepAngle = 360f * kmFrac,
+                        useCenter = false,
+                        topLeft = Offset(center.x - r, center.y - r),
+                        size = Size(2 * r, 2 * r),
+                        style = Stroke(width = sw, cap = StrokeCap.Round)
+                    )
+                }
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("waktu", color = Mut, fontSize = 13.sp)
+                Text(fmtDur(elapsed), color = Ink, fontSize = 60.sp, fontWeight = FontWeight.Black)
+                GradText("km ke-$kmIndex · ${(kmFrac * 100).roundToInt()}%", 16.sp, colors = listOf(Lime, Pink))
+            }
+        }
+
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            StatTile("Jarak (kasar)", fmtKm(rec.distM), Modifier.weight(1f), Lime)
-            StatTile("Pace sekarang", fmtPace(pace) + " /km", Modifier.weight(1f), Ink)
+            StatTile("jarak (kasar)", fmtKmNum(rec.distM), Modifier.weight(1f), Lime, "📏")
+            StatTile("pace /km", fmtPace(pace), Modifier.weight(1f), Pink, "⚡")
         }
         Text(
-            "Angka di sini cuma perkiraan live. Hasil final (plus HR & cadence dari jam) dihitung pas sinkron.",
-            color = Mut, fontSize = 13.sp
+            "Angka live cuma perkiraan. Hasil final + HR & cadence dari jam dihitung pas sinkron.",
+            color = Mut, fontSize = 12.sp, textAlign = TextAlign.Center
         )
         Spacer(Modifier.weight(1f))
-        GlowButton("STOP", colors = listOf(Hot, Pink), textColor = Ink) { confirm = true }
-        Spacer(Modifier.height(10.dp))
-    }
 
-    if (confirm) {
-        AlertDialog(
-            onDismissRequest = { confirm = false },
-            title = { Text("Udahan larinya?") },
-            text = { Text("Jangan lupa stop lari di jam juga ya ⌚") },
-            confirmButton = { TextButton(onClick = { confirm = false; onStop() }) { Text("Udah, stop", color = Hot) } },
-            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Belum, lanjut") } },
-            containerColor = CardC
-        )
+        // tombol tahan untuk stop
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(66.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(Card2C.copy(alpha = 0.85f))
+                .pointerInput(Unit) {
+                    detectTapGestures(onPress = {
+                        val job = scope.launch {
+                            hold.animateTo(1f, tween(1200, easing = LinearEasing))
+                            stopNow()
+                        }
+                        tryAwaitRelease()
+                        if (hold.value < 1f) {
+                            job.cancel()
+                            scope.launch { hold.animateTo(0f, tween(250)) }
+                        }
+                    })
+                },
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Box(
+                Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(hold.value.coerceIn(0.001f, 1f))
+                    .background(Brush.horizontalGradient(listOf(Hot, Pink)))
+            )
+            Text(
+                if (hold.value > 0f) "Tahan terus… 🛑" else "Tahan buat STOP ✋",
+                color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Black,
+                modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center
+            )
+        }
+        Text("Jangan lupa stop di jam juga ⌚", color = Mut, fontSize = 12.sp)
     }
 }
 
@@ -451,9 +661,9 @@ fun DetailScreen(id: String, store: RunStore, strava: Strava, onBack: () -> Unit
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
     var isError by remember { mutableStateOf(false) }
-    var match by remember { mutableStateOf<StravaActivity?>(null) }
     var result by remember { mutableStateOf<MergeResult?>(null) }
     var askDelete by remember { mutableStateOf(false) }
+    var openedStrava by remember { mutableStateOf(false) }
     val savedTcx = remember(meta) { store.tcx(id) }
     val m = meta
 
@@ -477,8 +687,7 @@ fun DetailScreen(id: String, store: RunStore, strava: Strava, onBack: () -> Unit
                     .maxByOrNull { it.second }
                     ?.first
                     ?: throw IllegalStateException("Belum nemu aktivitas jam di Strava. Pastikan jam udah sync ke Mi Fitness → Strava, terus coba lagi.")
-                match = best
-                say("Ketemu: \"${best.name}\". Lagi digabung… ⚙️")
+                say("Ketemu \"${best.name}\" — lagi digabung… ⚙️")
                 val wd = strava.watchData(best)
                 if (wd.hr == null) throw IllegalStateException("Aktivitas \"${best.name}\" nggak punya data HR.")
                 val r = withContext(Dispatchers.Default) { merge(pts, wd) }
@@ -489,7 +698,7 @@ fun DetailScreen(id: String, store: RunStore, strava: Strava, onBack: () -> Unit
                 }
                 result = r
                 meta = store.get(id)
-                say("Sip, data udah nyatu! Cek hasilnya di bawah 👇")
+                say("Data udah nyatu! Cek hasilnya 👇")
             } catch (e: Exception) {
                 say(e.message ?: "Ada error", true)
             } finally {
@@ -523,23 +732,21 @@ fun DetailScreen(id: String, store: RunStore, strava: Strava, onBack: () -> Unit
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(20.dp),
+            .padding(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier
-                    .size(44.dp)
+                    .size(46.dp)
                     .clip(CircleShape)
-                    .background(CardC)
+                    .background(CardC.copy(alpha = 0.8f))
+                    .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape)
                     .clickable(onClick = onBack),
                 contentAlignment = Alignment.Center
             ) { Text("←", color = Ink, fontSize = 22.sp) }
             Spacer(Modifier.width(12.dp))
-            Column {
-                Text("Sinkron lari", color = Ink, fontSize = 26.sp, fontWeight = FontWeight.Black)
-                if (m != null) Text(SimpleDateFormat("EEEE, d MMM yyyy · HH.mm", ID).format(Date(m.start)), color = Mut, fontSize = 13.sp)
-            }
+            Text("Sinkron lari", color = Ink, fontSize = 26.sp, fontWeight = FontWeight.Black)
         }
 
         if (m == null) {
@@ -547,8 +754,47 @@ fun DetailScreen(id: String, store: RunStore, strava: Strava, onBack: () -> Unit
             return@Column
         }
 
+        val r = result
+
+        // kartu utama bergradasi
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(30.dp))
+                .background(Brush.linearGradient(listOf(Purple, Pink, Orange)))
+                .padding(22.dp)
+        ) {
+            Column {
+                Text(
+                    SimpleDateFormat("EEEE, d MMM yyyy · HH.mm", ID).format(Date(m.start)),
+                    color = Ink.copy(alpha = 0.85f), fontSize = 13.sp, fontWeight = FontWeight.Bold
+                )
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        fmtKmNum(r?.dist?.last() ?: m.distM),
+                        color = Ink, fontSize = 64.sp, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic
+                    )
+                    Text(
+                        " km", color = Ink.copy(alpha = 0.85f), fontSize = 22.sp, fontWeight = FontWeight.Black,
+                        modifier = Modifier.padding(bottom = 12.dp)
+                    )
+                }
+                if (r != null) {
+                    Text(
+                        "⚡ ${fmtPace(r.total.pace)} /km   ⏱️ ${fmtDur(r.total.movingS)}   ❤️ ${f0(r.total.hr)}",
+                        color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold
+                    )
+                } else {
+                    Text(
+                        if (m.stravaId > 0) "Udah di Strava ✅" else "Jarak live (kasar) — sinkron buat angka final",
+                        color = Ink.copy(alpha = 0.85f), fontSize = 13.sp
+                    )
+                }
+            }
+        }
+
         if (!strava.connected) {
-            Panel {
+            Glass {
                 Text("Hubungin Strava dulu 🔗", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Black)
                 Text("Biar data HR & cadence jam bisa diambil.", color = Mut, fontSize = 14.sp)
                 Spacer(Modifier.height(12.dp))
@@ -557,83 +803,112 @@ fun DetailScreen(id: String, store: RunStore, strava: Strava, onBack: () -> Unit
         }
 
         if (status.isNotEmpty()) {
-            Text(status, color = if (isError) Hot else Lime, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background((if (isError) Hot else Lime).copy(alpha = 0.12f))
+                    .padding(14.dp)
+            ) {
+                Text(status, color = if (isError) Hot else Lime, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            }
         }
 
-        // Langkah 1
-        Panel {
-            Text("1 · Ambil data jam", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Black)
-            Text("Pastikan jam udah sync ke Mi Fitness (iPhone) dan muncul di Strava.", color = Mut, fontSize = 14.sp)
+        val merged = r != null || (savedTcx != null && m.matchId > 0)
+
+        // langkah 1
+        Glass {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                StepBadge(1, merged)
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text("Ambil data jam", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Black)
+                    Text("Jam harus udah sync ke Mi Fitness → Strava", color = Mut, fontSize = 13.sp)
+                }
+            }
             Spacer(Modifier.height(12.dp))
             GlowButton(
-                if (busy) "Bentar ya…" else if (result != null) "Gabung ulang 🔁" else "Cari & gabung 🔍",
+                if (busy) "Bentar ya…" else if (r != null) "Gabung ulang 🔁" else "Cari & gabung 🔍",
                 enabled = !busy && strava.connected
             ) { findAndMerge() }
         }
 
-        val r = result
         if (r != null) {
-            Panel {
-                Text("Hasil gabungan", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Black)
+            Glass {
                 val diff = r.startDiffS.roundToInt()
+                Text("Rute", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Black)
                 Text(
                     when {
                         abs(diff) < 2 -> "Start jam & HP barengan 👌"
-                        diff > 0 -> "Jam di-start $diff detik setelah HP (udah disesuaikan)"
-                        else -> "Jam di-start ${-diff} detik sebelum HP (udah disesuaikan)"
+                        diff > 0 -> "Jam di-start $diff detik setelah HP — udah disesuaikan"
+                        else -> "Jam di-start ${-diff} detik sebelum HP — udah disesuaikan"
                     },
                     color = Mut, fontSize = 13.sp
                 )
-                if (r.hasHr && r.hrCover < 0.8) Text("⚠ HR cuma ada di ${(r.hrCover * 100).roundToInt()}% waktu lari", color = Pink, fontSize = 13.sp)
-                Spacer(Modifier.height(12.dp))
+                if (r.hasHr && r.hrCover < 0.8) {
+                    Text("⚠ HR cuma ada di ${(r.hrCover * 100).roundToInt()}% waktu lari", color = Pink, fontSize = 13.sp)
+                }
+                Spacer(Modifier.height(10.dp))
                 RouteMap(r)
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(top = 8.dp)) {
                     Text("━ GPS HP (dipakai)", color = Lime, fontSize = 12.sp)
                     Text("━ GPS jam", color = Mut, fontSize = 12.sp)
+                    Text("● ${r.spikes} titik loncat dibuang", color = Mut, fontSize = 12.sp)
                 }
-                Spacer(Modifier.height(12.dp))
+            }
+            Glass {
+                Text("Statistik", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Black)
+                Spacer(Modifier.height(10.dp))
                 val t = r.total
                 StatGrid(
                     listOf(
-                        Triple("Jarak", fmtKm(r.dist.last()), Lime),
-                        Triple("Pace rata-rata", fmtPace(t.pace) + " /km", Ink),
-                        Triple("Waktu gerak", fmtDur(t.movingS), Ink),
-                        Triple("Waktu total", fmtDur(r.elapsedS), Ink),
-                        Triple("HR rata-rata", f0(t.hr) + " bpm", Hot),
-                        Triple("HR maks", f0(t.hrMax) + " bpm", Hot),
-                        Triple("Cadence", f0(t.spm) + " spm", Purple),
-                        Triple("Stride", if (t.stride.isNaN()) "–" else String.format(ID, "%.2f m", t.stride), Purple),
-                        Triple("Langkah", f0(t.steps), Ink),
-                        Triple("Titik GPS loncat dibuang", r.spikes.toString(), Mut)
+                        Stat("pace rata-rata /km", fmtPace(t.pace), Lime, "⚡"),
+                        Stat("waktu gerak", fmtDur(t.movingS), Ink, "⏱️"),
+                        Stat("HR rata-rata", f0(t.hr) + " bpm", hrColor(t.hr), "❤️"),
+                        Stat("HR maks", f0(t.hrMax) + " bpm", hrColor(t.hrMax), "💥"),
+                        Stat("cadence", f0(t.spm) + " spm", Purple, "👟"),
+                        Stat("stride", if (t.stride.isNaN()) "–" else String.format(ID, "%.2f m", t.stride), Pink, "📏"),
+                        Stat("langkah", f0(t.steps), Mint, "🦶"),
+                        Stat("waktu total", fmtDur(r.elapsedS), Mut, "🕒")
                     )
                 )
-                Spacer(Modifier.height(16.dp))
-                Text("Split per km", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Black)
-                Spacer(Modifier.height(6.dp))
-                SplitTable(r.splits)
+            }
+            Glass {
+                Text("Split per km", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Black)
+                Spacer(Modifier.height(8.dp))
+                SplitBars(r.splits)
             }
         } else if (savedTcx != null && m.matchId > 0) {
-            Panel {
+            Glass {
                 Text("Data gabungan tersimpan ✅", color = Lime, fontSize = 16.sp, fontWeight = FontWeight.Black)
-                Text("Dari aktivitas \"${m.matchName}\". Tinggal lanjut ke langkah 2 & 3.", color = Mut, fontSize = 14.sp)
+                Text("Dari \"${m.matchName}\". Tinggal langkah 2 & 3.", color = Mut, fontSize = 14.sp)
             }
         }
 
-        val canUpload = savedTcx != null || result != null
-        if (canUpload && m.matchId > 0) {
-            Panel {
-                Text("2 · Hapus aktivitas Mi Fitness", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Black)
-                Text(
-                    "Strava nggak ngizinin 2 aktivitas di jam yang sama. Buka aktivitas lamanya → ⋯ → Delete, terus balik ke sini.",
-                    color = Mut, fontSize = 14.sp
-                )
-                Spacer(Modifier.height(12.dp))
-                GhostButton("Buka \"${m.matchName}\" di Strava 🗑️") {
+        if (merged && m.matchId > 0) {
+            Glass {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    StepBadge(2, m.stravaId > 0 || openedStrava)
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text("Hapus aktivitas Mi Fitness", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Black)
+                        Text("Strava nolak 2 aktivitas di jam yang sama", color = Mut, fontSize = 13.sp)
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text("Buka → ⋯ → Delete → balik ke sini.", color = Mut, fontSize = 13.sp)
+                Spacer(Modifier.height(10.dp))
+                GhostButton("🗑️  Buka \"${m.matchName}\" di Strava", color = Pink) {
+                    openedStrava = true
                     openUrl(ctx, "https://www.strava.com/activities/${m.matchId}")
                 }
             }
-            Panel {
-                Text("3 · Upload hasil gabungan", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Black)
+            Glass {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    StepBadge(3, m.stravaId > 0)
+                    Spacer(Modifier.width(12.dp))
+                    Text("Upload hasil gabungan", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Black)
+                }
                 Spacer(Modifier.height(12.dp))
                 if (m.stravaId > 0) {
                     GlowButton("Lihat di Strava ✅", colors = listOf(Purple, Pink), textColor = Ink) {
@@ -645,7 +920,6 @@ fun DetailScreen(id: String, store: RunStore, strava: Strava, onBack: () -> Unit
             }
         }
 
-        Spacer(Modifier.height(6.dp))
         TextButton(onClick = { askDelete = true }, modifier = Modifier.fillMaxWidth()) {
             Text("Hapus rekaman ini dari HP", color = Mut)
         }
@@ -671,9 +945,9 @@ fun RouteMap(r: MergeResult) {
     Canvas(
         Modifier
             .fillMaxWidth()
-            .height(260.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(Card2C)
+            .height(270.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .background(Brush.linearGradient(listOf(Card2C, Bg)))
     ) {
         var x0 = Double.MAX_VALUE
         var x1 = -Double.MAX_VALUE
@@ -682,7 +956,7 @@ fun RouteMap(r: MergeResult) {
         for (i in r.x.indices) {
             x0 = min(x0, r.x[i]); x1 = max(x1, r.x[i]); y0 = min(y0, r.y[i]); y1 = max(y1, r.y[i])
         }
-        val pad = 20f
+        val pad = 24f
         val w = size.width
         val h = size.height
         val sc = min((w - 2 * pad) / max(1.0, x1 - x0), (h - 2 * pad) / max(1.0, y1 - y0)).toFloat()
@@ -691,59 +965,92 @@ fun RouteMap(r: MergeResult) {
         fun px(x: Double) = ox + ((x - x0) * sc).toFloat()
         fun py(y: Double) = h - oy - ((y - y0) * sc).toFloat()
 
+        // grid halus
+        val g = 40.dp.toPx()
+        var gx = 0f
+        while (gx < w) { drawLine(Color.White.copy(alpha = 0.04f), Offset(gx, 0f), Offset(gx, h)); gx += g }
+        var gy = 0f
+        while (gy < h) { drawLine(Color.White.copy(alpha = 0.04f), Offset(0f, gy), Offset(w, gy)); gy += g }
+
         if (r.watchXY.size > 1) {
             val wp = Path()
             r.watchXY.forEachIndexed { i, (wx, wy) ->
                 if (i == 0) wp.moveTo(px(wx), py(wy)) else wp.lineTo(px(wx), py(wy))
             }
-            drawPath(wp, Mut.copy(alpha = 0.6f), style = Stroke(width = 3f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(wp, Mut.copy(alpha = 0.5f), style = Stroke(width = 3f, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
         val p = Path()
         for (i in r.x.indices) {
             if (i == 0) p.moveTo(px(r.x[i]), py(r.y[i])) else p.lineTo(px(r.x[i]), py(r.y[i]))
         }
-        drawPath(p, Lime, style = Stroke(width = 8f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-        drawCircle(Mint, 12f, Offset(px(r.x.first()), py(r.y.first())))
-        drawCircle(Pink, 12f, Offset(px(r.x.last()), py(r.y.last())))
+        drawPath(p, Lime.copy(alpha = 0.18f), style = Stroke(width = 26f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(p, Lime.copy(alpha = 0.35f), style = Stroke(width = 14f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(p, Brush.linearGradient(listOf(Lime, Mint, Pink)), style = Stroke(width = 7f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        val s0 = Offset(px(r.x.first()), py(r.y.first()))
+        val s1 = Offset(px(r.x.last()), py(r.y.last()))
+        drawCircle(Bg, 15f, s0)
+        drawCircle(Mint, 10f, s0)
+        drawCircle(Bg, 15f, s1)
+        drawCircle(Pink, 10f, s1)
     }
 }
 
+/** Split per km sebagai bar (lebih cepat = lebih panjang), HR diwarnai per zona. */
 @Composable
-fun SplitTable(splits: List<Split>) {
-    val best = splits.filter { !it.partial }.minOfOrNull { it.pace }
-    val heads = listOf("Km", "Pace", "HR", "Cad", "Stride")
-    val weights = listOf(0.8f, 1.2f, 1f, 1f, 1.1f)
-    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-        heads.forEachIndexed { i, h ->
-            Text(h, color = Mut, fontSize = 12.sp, modifier = Modifier.weight(weights[i]), textAlign = if (i == 0) TextAlign.Start else TextAlign.End)
-        }
+fun SplitBars(splits: List<Split>) {
+    val full = splits.filter { !it.partial && !it.pace.isNaN() }
+    val fastest = full.minOfOrNull { it.pace }
+    val slowest = full.maxOfOrNull { it.pace }
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Text("km", color = Mut, fontSize = 12.sp, modifier = Modifier.width(36.dp))
+        Text("pace", color = Mut, fontSize = 12.sp, modifier = Modifier.weight(1f))
+        Text("HR", color = Mut, fontSize = 12.sp, modifier = Modifier.width(42.dp), textAlign = TextAlign.End)
+        Text("cad", color = Mut, fontSize = 12.sp, modifier = Modifier.width(42.dp), textAlign = TextAlign.End)
+        Text("stride", color = Mut, fontSize = 12.sp, modifier = Modifier.width(50.dp), textAlign = TextAlign.End)
     }
     splits.forEachIndexed { idx, s ->
-        val fast = best != null && s.pace == best
-        val cells = listOf(
-            if (s.partial) String.format(ID, "%.2f", s.distM / 1000) else "${idx + 1}",
-            fmtPace(s.pace),
-            f0(s.hr),
-            f0(s.spm),
-            if (s.stride.isNaN()) "–" else String.format(ID, "%.2f", s.stride)
-        )
+        val isFast = fastest != null && s.pace == fastest && !s.partial
+        val frac = if (fastest != null && slowest != null && slowest > fastest && !s.pace.isNaN()) {
+            (0.35 + 0.65 * (slowest - s.pace) / (slowest - fastest)).toFloat().coerceIn(0.2f, 1f)
+        } else 1f
         Row(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(if (fast) Lime.copy(alpha = 0.1f) else Color.Transparent)
-                .padding(vertical = 8.dp, horizontal = 2.dp)
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            cells.forEachIndexed { i, c ->
+            Text(
+                if (s.partial) String.format(ID, "%.1f", s.distM / 1000) else "${idx + 1}",
+                color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(36.dp)
+            )
+            Box(Modifier.weight(1f).height(30.dp), contentAlignment = Alignment.CenterStart) {
+                Box(
+                    Modifier
+                        .fillMaxHeight()
+                        .fillMaxWidth(frac)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            Brush.horizontalGradient(
+                                if (isFast) listOf(Lime, Mint)
+                                else listOf(Purple.copy(alpha = 0.75f), Pink.copy(alpha = 0.75f))
+                            )
+                        )
+                )
                 Text(
-                    c,
-                    color = if (fast && i == 1) Lime else Ink,
-                    fontSize = 15.sp,
-                    fontWeight = if (i == 1) FontWeight.Bold else FontWeight.Normal,
-                    modifier = Modifier.weight(weights[i]),
-                    textAlign = if (i == 0) TextAlign.Start else TextAlign.End
+                    (if (isFast) "🔥 " else "") + fmtPace(s.pace),
+                    color = if (isFast) Bg else Ink, fontSize = 14.sp, fontWeight = FontWeight.Black,
+                    modifier = Modifier.padding(start = 10.dp)
                 )
             }
+            Text(
+                f0(s.hr), color = hrColor(s.hr), fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.width(42.dp), textAlign = TextAlign.End
+            )
+            Text(f0(s.spm), color = Ink, fontSize = 15.sp, modifier = Modifier.width(42.dp), textAlign = TextAlign.End)
+            Text(
+                if (s.stride.isNaN()) "–" else String.format(ID, "%.2f", s.stride),
+                color = Ink, fontSize = 15.sp, modifier = Modifier.width(50.dp), textAlign = TextAlign.End
+            )
         }
     }
 }
@@ -757,8 +1064,7 @@ fun SetupScreen(strava: Strava, refresh: Int, onBack: () -> Unit) {
     val ctx = LocalContext.current
     var cid by remember { mutableStateOf(strava.clientId) }
     var secret by remember { mutableStateOf(strava.clientSecret) }
-    val connected = remember(refresh) { strava.connected }
-    var conn by remember(refresh) { mutableStateOf(connected) }
+    var conn by remember(refresh) { mutableStateOf(strava.connected) }
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = Lime, unfocusedBorderColor = Card2C,
         focusedTextColor = Ink, unfocusedTextColor = Ink, cursorColor = Lime,
@@ -769,30 +1075,40 @@ fun SetupScreen(strava: Strava, refresh: Int, onBack: () -> Unit) {
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(20.dp),
+            .padding(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier
-                    .size(44.dp)
+                    .size(46.dp)
                     .clip(CircleShape)
-                    .background(CardC)
+                    .background(CardC.copy(alpha = 0.8f))
+                    .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape)
                     .clickable(onClick = onBack),
                 contentAlignment = Alignment.Center
             ) { Text("←", color = Ink, fontSize = 22.sp) }
             Spacer(Modifier.width(12.dp))
-            Text("Setup", color = Ink, fontSize = 30.sp, fontWeight = FontWeight.Black)
+            GradText("Setup", 32.sp, colors = listOf(Lime, Purple), italic = true)
         }
 
-        Panel {
-            Text("Strava", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Black)
+        Glass {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("🔗", fontSize = 26.sp)
+                Spacer(Modifier.width(10.dp))
+                Text("Strava", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Black, modifier = Modifier.weight(1f))
+                if (conn) Pill("ON", Lime.copy(alpha = 0.14f), Lime) else Pill("OFF", Hot.copy(alpha = 0.16f), Hot)
+            }
+            Spacer(Modifier.height(8.dp))
             if (conn) {
                 Text("Nyambung sebagai ${strava.athlete.ifBlank { "kamu" }} ✅", color = Lime, fontSize = 15.sp)
                 Spacer(Modifier.height(12.dp))
                 GhostButton("Putuskan Strava", color = Hot) { strava.disconnect(); conn = false }
             } else {
-                Text("Isi dari strava.com/settings/api. Pastikan Authorization Callback Domain = localhost.", color = Mut, fontSize = 14.sp)
+                Text(
+                    "Isi dari strava.com/settings/api. Pastikan Authorization Callback Domain = localhost.",
+                    color = Mut, fontSize = 14.sp
+                )
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
                     value = cid, onValueChange = { cid = it.trim() },
@@ -816,14 +1132,18 @@ fun SetupScreen(strava: Strava, refresh: Int, onBack: () -> Unit) {
             }
         }
 
-        Panel {
-            Text("Biar GPS nggak dimatiin 🔋", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Black)
+        Glass {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("🔋", fontSize = 26.sp)
+                Spacer(Modifier.width(10.dp))
+                Text("Biar GPS nggak dimatiin", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Black)
+            }
             Text(
-                "Samsung suka matiin aplikasi pas layar mati. Izinkan LariSync jalan tanpa batasan baterai.",
+                "Samsung suka matiin aplikasi pas layar mati. Izinin LariSync jalan tanpa batasan baterai.",
                 color = Mut, fontSize = 14.sp
             )
             Spacer(Modifier.height(12.dp))
-            GhostButton("Matikan optimasi baterai") {
+            GhostButton("Matikan optimasi baterai", color = Lime) {
                 try {
                     ctx.startActivity(
                         Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}"))
@@ -834,15 +1154,21 @@ fun SetupScreen(strava: Strava, refresh: Int, onBack: () -> Unit) {
             }
         }
 
-        Panel {
-            Text("Cara kerja", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Black)
-            Text(
-                "1. Start di HP (GPS) + start lari di jam\n" +
-                    "2. Selesai: stop dua-duanya\n" +
-                    "3. Di rumah: jam sync ke Mi Fitness → Strava\n" +
-                    "4. Buka rekaman di LariSync → Cari & gabung → hapus aktivitas lama → Upload",
-                color = Mut, fontSize = 14.sp, lineHeight = 22.sp
-            )
+        Glass {
+            Text("Cara main 🎮", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Black)
+            Spacer(Modifier.height(10.dp))
+            listOf(
+                "Tap GAS! di HP + start lari di jam",
+                "Selesai: tahan STOP di HP + stop jam",
+                "Di rumah: jam sync ke Mi Fitness → Strava",
+                "Buka rekaman → Cari & gabung → hapus yang lama → Upload"
+            ).forEachIndexed { i, txt ->
+                Row(Modifier.padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    StepBadge(i + 1, false)
+                    Spacer(Modifier.width(12.dp))
+                    Text(txt, color = Ink, fontSize = 14.sp)
+                }
+            }
         }
         Spacer(Modifier.height(30.dp))
     }
