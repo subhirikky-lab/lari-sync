@@ -51,8 +51,8 @@ class Strava(ctx: Context) {
     val athlete: String get() = p.getString("athlete", "") ?: ""
 
     fun authUrl(): String =
-        "https://www.strava.com/oauth/mobile/authorize?client_id=${enc(clientId)}" +
-            "&redirect_uri=${enc(REDIRECT)}&response_type=code&approval_prompt=auto" +
+        "https://www.strava.com/oauth/authorize?client_id=${enc(clientId)}" +
+            "&redirect_uri=${enc(REDIRECT)}&response_type=code&approval_prompt=force" +
             "&scope=${enc("read,activity:read_all,activity:write")}"
 
     fun disconnect() {

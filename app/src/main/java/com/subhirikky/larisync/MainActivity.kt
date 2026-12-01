@@ -124,6 +124,24 @@ fun openUrl(ctx: Context, url: String) {
     }
 }
 
+/** Buka link di browser (bukan app Strava), supaya login OAuth stabil. */
+fun openInBrowser(ctx: Context, url: String) {
+    val pm = ctx.packageManager
+    val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
+    val browsers = pm.queryIntentActivities(probe, PackageManager.MATCH_ALL)
+        .map { it.activityInfo.packageName }
+        .filter { it != "com.strava" && it != ctx.packageName }
+    val pkg = listOf("com.android.chrome", "com.sec.android.app.sbrowser").firstOrNull { it in browsers }
+        ?: browsers.firstOrNull()
+    val i = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+    if (pkg != null) i.setPackage(pkg)
+    try {
+        ctx.startActivity(i)
+    } catch (e: Exception) {
+        openUrl(ctx, url)
+    }
+}
+
 @Composable
 fun LariSyncApp(authCode: MutableState<String?>) {
     val ctx = LocalContext.current
@@ -774,7 +792,7 @@ fun SetupScreen(strava: Strava, refresh: Int, onBack: () -> Unit) {
                 Spacer(Modifier.height(12.dp))
                 GhostButton("Putuskan Strava", color = Hot) { strava.disconnect(); conn = false }
             } else {
-                Text("Isi dari strava.com/settings/api (lihat panduan di README GitHub).", color = Mut, fontSize = 14.sp)
+                Text("Isi dari strava.com/settings/api. Pastikan Authorization Callback Domain = localhost.", color = Mut, fontSize = 14.sp)
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
                     value = cid, onValueChange = { cid = it.trim() },
@@ -793,7 +811,7 @@ fun SetupScreen(strava: Strava, refresh: Int, onBack: () -> Unit) {
                 GlowButton("Hubungkan Strava 🔗", enabled = cid.isNotBlank() && secret.isNotBlank()) {
                     strava.clientId = cid
                     strava.clientSecret = secret
-                    openUrl(ctx, strava.authUrl())
+                    openInBrowser(ctx, strava.authUrl())
                 }
             }
         }
