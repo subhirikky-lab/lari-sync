@@ -8,7 +8,14 @@ import java.util.Date
 import java.util.Locale
 
 /** Satu titik GPS dari HP. t = epoch milidetik (UTC). */
-data class GpsPoint(val t: Long, val lat: Double, val lon: Double, val alt: Double, val acc: Float)
+data class GpsPoint(
+    val t: Long,
+    val lat: Double,
+    val lon: Double,
+    val alt: Double,
+    val acc: Float,
+    val spd: Float = Float.NaN   // kecepatan Doppler dari chip GPS (m/s), NaN kalau tidak ada
+)
 
 /** Ringkasan satu rekaman lari. */
 data class RunMeta(
@@ -18,7 +25,8 @@ data class RunMeta(
     val distM: Double,
     val stravaId: Long,
     val matchId: Long,
-    val matchName: String
+    val matchName: String,
+    val movingS: Double = 0.0
 )
 
 /**
@@ -43,12 +51,12 @@ class RunStore(ctx: Context) {
     }
 
     fun append(id: String, p: GpsPoint) {
-        csv(id).appendText("${p.t},${p.lat},${p.lon},${p.alt},${p.acc}\n")
+        csv(id).appendText("${p.t},${p.lat},${p.lon},${p.alt},${p.acc},${p.spd}\n")
     }
 
-    fun finish(id: String, end: Long, distM: Double) {
+    fun finish(id: String, end: Long, distM: Double, movingS: Double) {
         val m = get(id) ?: return
-        writeMeta(m.copy(end = end, distM = distM))
+        writeMeta(m.copy(end = end, distM = distM, movingS = movingS))
     }
 
     fun setMatch(id: String, actId: Long, name: String) {
@@ -71,7 +79,10 @@ class RunStore(ctx: Context) {
         return f.readLines().mapNotNull { line ->
             val a = line.split(',')
             if (a.size < 5) null else try {
-                GpsPoint(a[0].toLong(), a[1].toDouble(), a[2].toDouble(), a[3].toDouble(), a[4].toFloat())
+                GpsPoint(
+                    a[0].toLong(), a[1].toDouble(), a[2].toDouble(), a[3].toDouble(), a[4].toFloat(),
+                    if (a.size >= 6) a[5].toFloat() else Float.NaN
+                )
             } catch (e: NumberFormatException) {
                 null
             }
@@ -96,7 +107,8 @@ class RunStore(ctx: Context) {
             o.optDouble("dist", 0.0),
             o.optLong("strava", 0L),
             o.optLong("match", 0L),
-            o.optString("matchName", "")
+            o.optString("matchName", ""),
+            o.optDouble("moving", 0.0)
         )
     } catch (e: Exception) {
         null
@@ -112,6 +124,7 @@ class RunStore(ctx: Context) {
                 .put("strava", m.stravaId)
                 .put("match", m.matchId)
                 .put("matchName", m.matchName)
+                .put("moving", m.movingS)
                 .toString()
         )
     }

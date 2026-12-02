@@ -54,13 +54,58 @@ class MergeResult(
     val hrCover: Double,
     val hasHr: Boolean,
     val hasCad: Boolean,
-    val maxSpeed: Double
+    val maxSpeed: Double,
+    val state: IntArray,
+    val runS: Double,
+    val walkS: Double,
+    val idleS: Double
 )
 
 private const val R_E = 6371008.8
 private const val DEG = PI / 180
 private const val VMAX = 1000.0 / 150    // pace tercepat wajar 2:30/km
-private const val STOP = 1000.0 / 1500   // lebih lambat dari 25:00/km = berhenti
+
+// ---------- status gerak ----------
+const val ST_DIAM = 0
+const val ST_JALAN = 1
+const val ST_LARI = 2
+
+/**
+ * Tentukan status dari kecepatan (m/s) + cadence jam (langkah/menit, NaN kalau tidak ada).
+ *  - Diam : < 0,6 m/s (lebih lambat dari ~28 menit/km)
+ *  - Lari : >= 1,9 m/s (lebih cepat dari ~8:45/km), atau cadence >= 135 spm dan >= 1,3 m/s
+ *  - Jalan: sisanya; cadence < 125 spm dan < 2,6 m/s tetap dianggap jalan cepat
+ */
+fun classifyState(v: Double, spm: Double): Int {
+    if (v.isNaN() || v < 0.6) return ST_DIAM
+    if (!spm.isNaN()) {
+        if (spm >= 135 && v >= 1.3) return ST_LARI
+        if (spm < 125 && v < 2.6) return ST_JALAN
+    }
+    return if (v >= 1.9) ST_LARI else ST_JALAN
+}
+
+/** Buang status yang cuma sebentar (< minLen detik) supaya tidak kedip-kedip. */
+private fun smoothStates(s: IntArray, minLen: Int) {
+    val n = s.size
+    val starts = ArrayList<Int>()
+    val vals = ArrayList<Int>()
+    var i = 0
+    while (i < n) {
+        var j = i
+        while (j < n && s[j] == s[i]) j++
+        starts.add(i); vals.add(s[i]); i = j
+    }
+    for (k in vals.indices) {
+        val st = starts[k]
+        val en = if (k + 1 < starts.size) starts[k + 1] else n
+        if (en - st < minLen) {
+            val repl = if (k > 0) vals[k - 1] else if (k + 1 < vals.size) vals[k + 1] else vals[k]
+            for (x in st until en) s[x] = repl
+            vals[k] = repl
+        }
+    }
+}
 
 /** Deret waktu dengan interpolasi linear, abaikan celah yang terlalu panjang. */
 private class Series(tIn: DoubleArray, vIn: DoubleArray) {
@@ -175,6 +220,7 @@ fun merge(phone: List<GpsPoint>, w: WatchData): MergeResult {
     val sLat = Series(pt, DoubleArray(pts.size) { pts[it].lat })
     val sLon = Series(pt, DoubleArray(pts.size) { pts[it].lon })
     val sAlt = Series(pt, DoubleArray(pts.size) { pts[it].alt })
+    val sDop = Series(pt, DoubleArray(pts.size) { pts[it].spd.toDouble() })
     val hrIn = w.hr
     val cadIn = w.cad
     val sHr = if (hrIn != null) Series(wt, DoubleArray(hrIn.size) { i -> if (hrIn[i] > 20 && hrIn[i] < 250) hrIn[i] else Double.NaN }) else null
@@ -270,13 +316,12 @@ fun merge(phone: List<GpsPoint>, w: WatchData): MergeResult {
     val outLat = DoubleArray(n) { lat0 + y[it] / (R_E * DEG) }
     val outLon = DoubleArray(n) { lon0 + x[it] / (R_E * DEG * cosL) }
 
-    // 4) kecepatan & status bergerak
+    // 4) kecepatan dari jarak (jendela 10 detik)
     val speed = DoubleArray(n) {
         val k = max(0, it - 5)
         val j = min(n - 1, it + 5)
         if (j > k) (dist[j] - dist[k]) / (t[j] - t[k]) else 0.0
     }
-    val moving = BooleanArray(n) { it > 0 && speed[it] >= STOP }
 
     // 5) cadence: Strava menyimpan per kaki (rpm); tampilan = langkah/menit
     val cadVals = cadRaw.filter { !it.isNaN() && it > 0 }.sorted()
@@ -284,6 +329,29 @@ fun merge(phone: List<GpsPoint>, w: WatchData): MergeResult {
     val half = med < 120
     val spm = DoubleArray(n) { if (cadRaw[it].isNaN()) Double.NaN else if (half) cadRaw[it] * 2 else cadRaw[it] }
     val cadRpm = DoubleArray(n) { if (spm[it].isNaN()) Double.NaN else spm[it] / 2 }
+
+    // 6) status Lari / Jalan / Diam: pakai kecepatan Doppler GPS kalau ada (lebih stabil), + cadence jam
+    val dop = DoubleArray(n) { if (sDop.isEmpty) Double.NaN else sDop.at(t[it], 5.0) }
+    val vState = DoubleArray(n) { i ->
+        var sum = 0.0
+        var cnt = 0
+        for (j in max(0, i - 2)..min(n - 1, i + 2)) if (!dop[j].isNaN()) { sum += dop[j]; cnt++ }
+        if (cnt >= 3) sum / cnt else speed[i]
+    }
+    val state = IntArray(n) { classifyState(vState[it], spm[it]) }
+    smoothStates(state, 6)
+    val moving = BooleanArray(n) { it > 0 && state[it] != ST_DIAM }
+    var runS = 0.0
+    var walkS = 0.0
+    var idleS = 0.0
+    for (i in 1 until n) {
+        val dt = t[i] - t[i - 1]
+        when (state[i]) {
+            ST_LARI -> runS += dt
+            ST_JALAN -> walkS += dt
+            else -> idleS += dt
+        }
+    }
 
     fun add(c: Acc, i: Int, dd: Double, tt: Double) {
         c.dist += dd
@@ -325,7 +393,8 @@ fun merge(phone: List<GpsPoint>, w: WatchData): MergeResult {
         total = tot.toSplit(false), elapsedS = t1 - t0, splits = splits,
         spikes = spikes, startDiffS = ws - ps, hrCover = hrCount.toDouble() / n,
         hasHr = hrCount > 0, hasCad = spm.any { !it.isNaN() },
-        maxSpeed = speed.maxOrNull() ?: 0.0
+        maxSpeed = speed.maxOrNull() ?: 0.0,
+        state = state, runS = runS, walkS = walkS, idleS = idleS
     )
 }
 

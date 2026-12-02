@@ -28,7 +28,9 @@ data class RecState(
     val points: Int = 0,
     val acc: Float? = null,
     val lastFixMs: Long = 0L,
-    val recentSpeed: Double = 0.0
+    val recentSpeed: Double = 0.0,
+    val movingMs: Long = 0L,
+    val state: Int = ST_DIAM
 )
 
 /**
@@ -61,6 +63,10 @@ class RunRecorderService : Service() {
     private var wake: PowerManager.WakeLock? = null
     private var last: Location? = null
     private val recent = ArrayDeque<Pair<Long, Double>>()
+    private var lastT = 0L
+    private var curState = ST_DIAM
+    private var pendState = ST_DIAM
+    private var pendCount = 0
 
     private val listener = object : LocationListener {
         override fun onLocationChanged(location: Location) = onFix(location)
@@ -91,6 +97,10 @@ class RunRecorderService : Service() {
         s.begin(id, now)
         last = null
         recent.clear()
+        lastT = 0L
+        curState = ST_DIAM
+        pendState = ST_DIAM
+        pendCount = 0
         _state.value = RecState(recording = true, runId = id, startMs = now)
 
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -134,36 +144,54 @@ class RunRecorderService : Service() {
         val id = s.runId ?: return
         val st = store ?: return
         val t = if (loc.time > 0) loc.time else System.currentTimeMillis()
+        val dop = if (loc.hasSpeed()) loc.speed else Float.NaN
         val p = GpsPoint(
             t, loc.latitude, loc.longitude,
             if (loc.hasAltitude()) loc.altitude else Double.NaN,
-            if (loc.hasAccuracy()) loc.accuracy else 99f
+            if (loc.hasAccuracy()) loc.accuracy else 99f,
+            dop
         )
         st.append(id, p)
 
+        // jarak live: abaikan getaran GPS saat diam (kecepatan Doppler < 0,4 m/s)
         var dist = s.distM
         val prev = last
         if (p.acc <= 25f) {
             if (prev != null) {
                 val d = prev.distanceTo(loc).toDouble()
                 val dt = (loc.time - prev.time) / 1000.0
-                if (dt > 0 && d / dt < 8.0) dist += d
+                val still = !dop.isNaN() && dop < 0.4f
+                if (dt > 0 && d / dt < 8.0 && !still) dist += d
             }
             last = loc
         }
+
+        // kecepatan 10 detik terakhir
         recent.addLast(t to dist)
-        while (recent.size > 1 && t - recent.first().first > 20_000) recent.removeFirst()
+        while (recent.size > 1 && t - recent.first().first > 10_000) recent.removeFirst()
         val sp = if (recent.size > 1) {
             val dtS = ((t - recent.first().first) / 1000.0).coerceAtLeast(1.0)
             (dist - recent.first().second) / dtS
         } else 0.0
+
+        // status Lari / Jalan / Diam, ganti status kalau stabil 3 detik
+        val v = if (!dop.isNaN()) 0.6 * dop + 0.4 * sp else sp
+        val raw = classifyState(v, Double.NaN)
+        if (raw == pendState) pendCount++ else { pendState = raw; pendCount = 1 }
+        if (pendCount >= 3) curState = pendState
+
+        var moving = s.movingMs
+        if (lastT > 0 && curState != ST_DIAM) moving += (t - lastT).coerceIn(0L, 10_000L)
+        lastT = t
 
         _state.value = s.copy(
             distM = dist,
             points = s.points + 1,
             acc = p.acc,
             lastFixMs = System.currentTimeMillis(),
-            recentSpeed = sp
+            recentSpeed = sp,
+            movingMs = moving,
+            state = curState
         )
     }
 
@@ -171,7 +199,7 @@ class RunRecorderService : Service() {
         lm?.removeUpdates(listener)
         val s = _state.value
         val id = s.runId
-        if (id != null) store?.finish(id, System.currentTimeMillis(), s.distM)
+        if (id != null) store?.finish(id, System.currentTimeMillis(), s.distM, s.movingMs / 1000.0)
         wake?.let { if (it.isHeld) it.release() }
         wake = null
         _state.value = RecState()

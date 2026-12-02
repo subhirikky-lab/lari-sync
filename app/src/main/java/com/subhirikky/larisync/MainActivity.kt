@@ -519,7 +519,10 @@ fun HomeScreen(
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
                     Text(fmtKm(r.distM), color = Ink, fontWeight = FontWeight.Black, fontSize = 20.sp)
-                    Text(date, color = Mut, fontSize = 13.sp)
+                    Text(
+                        (if (r.movingS > 0) "⏱️ ${fmtDur(r.movingS)} gerak · " else "") + date,
+                        color = Mut, fontSize = 13.sp
+                    )
                 }
                 if (r.stravaId > 0) Pill("✅ Strava", Lime.copy(alpha = 0.14f), Lime)
                 else Pill("Sync →", Purple.copy(alpha = 0.25f), Pink)
@@ -534,18 +537,29 @@ fun HomeScreen(
 // ======================================================================
 
 @Composable
+fun stateLook(state: Int): Triple<String, String, Color> = when (state) {
+    ST_LARI -> Triple("🏃", "LARI", Lime)
+    ST_JALAN -> Triple("🚶", "JALAN", Sun)
+    else -> Triple("🧍", "DIAM", Mut)
+}
+
+@Composable
 fun RecordingScreen(rec: RecState, onStop: () -> Unit) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { delay(500); now = System.currentTimeMillis() } }
     val elapsed = (now - rec.startMs) / 1000.0
-    val pace = if (rec.recentSpeed > 0.5) 1000.0 / rec.recentSpeed else Double.NaN
+    val movingS = rec.movingMs / 1000.0
+    val pace = if (rec.state != ST_DIAM && rec.recentSpeed > 0.5) 1000.0 / rec.recentSpeed else Double.NaN
+    val avgPace = if (rec.distM > 50 && movingS > 0) movingS / (rec.distM / 1000) else Double.NaN
     val gpsOk = now - rec.lastFixMs < 5000
     val acc = rec.acc
     val kmIndex = floor(rec.distM / 1000).toInt() + 1
     val kmFrac = ((rec.distM % 1000) / 1000).toFloat()
+    val (emoji, label, stColor) = stateLook(rec.state)
 
     val tr = rememberInfiniteTransition(label = "live")
     val blink by tr.animateFloat(1f, 0.25f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "blink")
+    val bob by tr.animateFloat(0f, 1f, infiniteRepeatable(tween(450), RepeatMode.Reverse), label = "bob")
 
     // tahan untuk stop
     val hold = remember { Animatable(0f) }
@@ -555,6 +569,7 @@ fun RecordingScreen(rec: RecState, onStop: () -> Unit) {
     Column(
         Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -576,8 +591,25 @@ fun RecordingScreen(rec: RecState, onStop: () -> Unit) {
             SignalBars(if (gpsOk) gpsLevel(acc) else 0)
         }
 
+        // status gerak sekarang
+        Row(
+            Modifier
+                .clip(RoundedCornerShape(50))
+                .background(stColor.copy(alpha = 0.16f))
+                .border(1.dp, stColor.copy(alpha = 0.5f), RoundedCornerShape(50))
+                .padding(horizontal = 18.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                emoji, fontSize = 22.sp,
+                modifier = Modifier.graphicsLayer { translationY = if (rec.state == ST_DIAM) 0f else -6f * bob }
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(label, color = stColor, fontSize = 18.sp, fontWeight = FontWeight.Black)
+        }
+
         // cincin progres km
-        Box(Modifier.size(290.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(270.dp), contentAlignment = Alignment.Center) {
             Canvas(Modifier.fillMaxSize()) {
                 val sw = 18.dp.toPx()
                 val r = size.minDimension / 2 - sw
@@ -595,21 +627,24 @@ fun RecordingScreen(rec: RecState, onStop: () -> Unit) {
                 }
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("waktu", color = Mut, fontSize = 13.sp)
-                Text(fmtDur(elapsed), color = Ink, fontSize = 60.sp, fontWeight = FontWeight.Black)
-                GradText("km ke-$kmIndex · ${(kmFrac * 100).roundToInt()}%", 16.sp, colors = listOf(Lime, Pink))
+                Text("waktu gerak", color = Mut, fontSize = 13.sp)
+                Text(fmtDur(movingS), color = Ink, fontSize = 56.sp, fontWeight = FontWeight.Black)
+                Text("total ${fmtDur(elapsed)}", color = Mut, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                GradText("km ke-$kmIndex · ${(kmFrac * 100).roundToInt()}%", 15.sp, colors = listOf(Lime, Pink))
             }
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             StatTile("jarak (kasar)", fmtKmNum(rec.distM), Modifier.weight(1f), Lime, "📏")
-            StatTile("pace /km", fmtPace(pace), Modifier.weight(1f), Pink, "⚡")
+            StatTile("pace sekarang", fmtPace(pace), Modifier.weight(1f), Pink, "⚡")
+            StatTile("pace rata²", fmtPace(avgPace), Modifier.weight(1f), Purple, "📈")
         }
         Text(
-            "Angka live cuma perkiraan. Hasil final + HR & cadence dari jam dihitung pas sinkron.",
+            "Waktu gerak cuma jalan pas kamu lari/jalan — berhenti di lampu merah nggak dihitung. Angka final + HR & cadence dihitung pas sinkron.",
             color = Mut, fontSize = 12.sp, textAlign = TextAlign.Center
         )
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(6.dp))
 
         // tombol tahan untuk stop
         Box(
@@ -781,14 +816,24 @@ fun DetailScreen(id: String, store: RunStore, strava: Strava, onBack: () -> Unit
                 }
                 if (r != null) {
                     Text(
-                        "⚡ ${fmtPace(r.total.pace)} /km   ⏱️ ${fmtDur(r.total.movingS)}   ❤️ ${f0(r.total.hr)}",
+                        "⚡ ${fmtPace(r.total.pace)} /km   ❤️ ${f0(r.total.hr)} bpm",
                         color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "⏱️ gerak ${fmtDur(r.total.movingS)}  ·  total ${fmtDur(r.elapsedS)}",
+                        color = Ink.copy(alpha = 0.9f), fontSize = 14.sp, fontWeight = FontWeight.Bold
                     )
                 } else {
                     Text(
                         if (m.stravaId > 0) "Udah di Strava ✅" else "Jarak live (kasar) — sinkron buat angka final",
                         color = Ink.copy(alpha = 0.85f), fontSize = 13.sp
                     )
+                    if (m.movingS > 0) {
+                        Text(
+                            "⏱️ gerak ${fmtDur(m.movingS)}  ·  total ${fmtDur(max(0L, m.end - m.start) / 1000.0)}",
+                            color = Ink.copy(alpha = 0.9f), fontSize = 14.sp, fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }
@@ -851,10 +896,18 @@ fun DetailScreen(id: String, store: RunStore, strava: Strava, onBack: () -> Unit
                 Spacer(Modifier.height(10.dp))
                 RouteMap(r)
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(top = 8.dp)) {
-                    Text("━ GPS HP (dipakai)", color = Lime, fontSize = 12.sp)
-                    Text("━ GPS jam", color = Mut, fontSize = 12.sp)
-                    Text("● ${r.spikes} titik loncat dibuang", color = Mut, fontSize = 12.sp)
+                    Text("━ lari", color = Lime, fontSize = 12.sp)
+                    Text("━ jalan", color = Sun, fontSize = 12.sp)
+                    Text("━ diam", color = Mut, fontSize = 12.sp)
+                    Text("┄ GPS jam", color = Mut.copy(alpha = 0.6f), fontSize = 12.sp)
                 }
+                Text("${r.spikes} titik GPS loncat dibuang", color = Mut, fontSize = 12.sp)
+            }
+            Glass {
+                Text("Aktivitas", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Black)
+                Text("Dideteksi dari kecepatan GPS + cadence jam", color = Mut, fontSize = 13.sp)
+                Spacer(Modifier.height(12.dp))
+                ActivityBreakdown(r.runS, r.walkS, r.idleS)
             }
             Glass {
                 Text("Statistik", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Black)
@@ -864,12 +917,14 @@ fun DetailScreen(id: String, store: RunStore, strava: Strava, onBack: () -> Unit
                     listOf(
                         Stat("pace rata-rata /km", fmtPace(t.pace), Lime, "⚡"),
                         Stat("waktu gerak", fmtDur(t.movingS), Ink, "⏱️"),
+                        Stat("waktu total", fmtDur(r.elapsedS), Mut, "🕒"),
+                        Stat("pace total /km", fmtPace(if (r.dist.last() > 0) r.elapsedS / (r.dist.last() / 1000) else Double.NaN), Mut, "🐢"),
                         Stat("HR rata-rata", f0(t.hr) + " bpm", hrColor(t.hr), "❤️"),
                         Stat("HR maks", f0(t.hrMax) + " bpm", hrColor(t.hrMax), "💥"),
                         Stat("cadence", f0(t.spm) + " spm", Purple, "👟"),
                         Stat("stride", if (t.stride.isNaN()) "–" else String.format(ID, "%.2f m", t.stride), Pink, "📏"),
                         Stat("langkah", f0(t.steps), Mint, "🦶"),
-                        Stat("waktu total", fmtDur(r.elapsedS), Mut, "🕒")
+                        Stat("titik GPS loncat", r.spikes.toString(), Mut, "🧹")
                     )
                 )
             }
@@ -983,15 +1038,59 @@ fun RouteMap(r: MergeResult) {
         for (i in r.x.indices) {
             if (i == 0) p.moveTo(px(r.x[i]), py(r.y[i])) else p.lineTo(px(r.x[i]), py(r.y[i]))
         }
-        drawPath(p, Lime.copy(alpha = 0.18f), style = Stroke(width = 26f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-        drawPath(p, Lime.copy(alpha = 0.35f), style = Stroke(width = 14f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-        drawPath(p, Brush.linearGradient(listOf(Lime, Mint, Pink)), style = Stroke(width = 7f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(p, Lime.copy(alpha = 0.14f), style = Stroke(width = 26f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        val runP = Path()
+        val walkP = Path()
+        val idleP = Path()
+        for (i in 1 until r.x.size) {
+            val tp = when (r.state[i]) {
+                ST_LARI -> runP
+                ST_JALAN -> walkP
+                else -> idleP
+            }
+            tp.moveTo(px(r.x[i - 1]), py(r.y[i - 1]))
+            tp.lineTo(px(r.x[i]), py(r.y[i]))
+        }
+        drawPath(idleP, Mut, style = Stroke(width = 6f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(walkP, Sun, style = Stroke(width = 8f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(runP, Lime, style = Stroke(width = 8f, cap = StrokeCap.Round, join = StrokeJoin.Round))
         val s0 = Offset(px(r.x.first()), py(r.y.first()))
         val s1 = Offset(px(r.x.last()), py(r.y.last()))
         drawCircle(Bg, 15f, s0)
         drawCircle(Mint, 10f, s0)
         drawCircle(Bg, 15f, s1)
         drawCircle(Pink, 10f, s1)
+    }
+}
+
+/** Bar bertumpuk Lari / Jalan / Diam + rincian waktu. */
+@Composable
+fun ActivityBreakdown(runS: Double, walkS: Double, idleS: Double) {
+    val tot = max(1.0, runS + walkS + idleS)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(20.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Card2C)
+    ) {
+        if (runS > 0) Box(Modifier.weight((runS / tot).toFloat()).fillMaxHeight().background(Brush.horizontalGradient(listOf(Lime, Mint))))
+        if (walkS > 0) Box(Modifier.weight((walkS / tot).toFloat()).fillMaxHeight().background(Sun))
+        if (idleS > 0) Box(Modifier.weight((idleS / tot).toFloat()).fillMaxHeight().background(Mut.copy(alpha = 0.6f)))
+    }
+    Spacer(Modifier.height(12.dp))
+    listOf(
+        Triple("🏃  Lari", runS, Lime),
+        Triple("🚶  Jalan", walkS, Sun),
+        Triple("🧍  Diam / berhenti", idleS, Mut)
+    ).forEach { (label, sec, c) ->
+        Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(10.dp).clip(CircleShape).background(c))
+            Spacer(Modifier.width(10.dp))
+            Text(label, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Text(fmtDur(sec), color = c, fontSize = 16.sp, fontWeight = FontWeight.Black)
+            Text("${(sec / tot * 100).roundToInt()}%", color = Mut, fontSize = 13.sp, modifier = Modifier.width(48.dp), textAlign = TextAlign.End)
+        }
     }
 }
 
