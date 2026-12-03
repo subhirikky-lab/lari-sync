@@ -58,8 +58,20 @@ class MergeResult(
     val state: IntArray,
     val runS: Double,
     val walkS: Double,
-    val idleS: Double
+    val idleS: Double,
+    val distMode: Int,
+    val smoothDistM: Double,   // GPS HP dibersihkan + dihaluskan
+    val rawCleanDistM: Double, // GPS HP dibersihkan (titik loncat dibuang), tanpa perataan
+    val rawFullDistM: Double,  // GPS HP mentah, seluruh rekaman (sama seperti angka live)
+    val watchDistM: Double,    // jarak versi jam (aktivitas Mi Fitness di Strava)
+    val trimStartS: Double,    // rekaman HP yang dibuang di awal
+    val trimEndS: Double       // rekaman HP yang dibuang di akhir
 )
+
+// ---------- sumber jarak ----------
+const val DIST_SMOOTH = 0
+const val DIST_RAW = 1
+const val DIST_WATCH = 2
 
 private const val R_E = 6371008.8
 private const val DEG = PI / 180
@@ -200,7 +212,7 @@ private fun kalman(t: DoubleArray, xs: DoubleArray, ys: DoubleArray, order: IntP
  * Gabungkan GPS HP (rute, jarak, pace) dengan data jam (HR, cadence) berdasarkan waktu.
  * Hanya bagian yang terekam oleh kedua alat yang dipakai.
  */
-fun merge(phone: List<GpsPoint>, w: WatchData): MergeResult {
+fun merge(phone: List<GpsPoint>, w: WatchData, mode: Int = DIST_SMOOTH, watchDistM: Double = 0.0): MergeResult {
     val pts = phone
         .filter { !it.lat.isNaN() && !it.lon.isNaN() && !(it.lat == 0.0 && it.lon == 0.0) }
         .sortedBy { it.t }
@@ -213,9 +225,29 @@ fun merge(phone: List<GpsPoint>, w: WatchData): MergeResult {
     val pe = pt.last()
     val ws = wt.first()
     val we = wt.last()
-    val t0 = ceil(max(ps, ws))
-    val t1 = floor(min(pe, we))
-    if (t1 - t0 < 60) throw IllegalStateException("Waktu rekaman HP & jam nggak ketemu. Pastikan dua-duanya dari lari yang sama.")
+    if (min(pe, we) - max(ps, ws) < 60) throw IllegalStateException("Waktu rekaman HP & jam nggak ketemu. Pastikan dua-duanya dari lari yang sama.")
+    // Selisih start/stop kecil (<= 2 menit, mis. telat pencet start di jam) -> rekaman HP tetap dipakai utuh.
+    // Selisih besar (mis. lupa stop HP) -> dipotong ke waktu jam.
+    val t0 = ceil(if (abs(ps - ws) <= 120) ps else max(ps, ws))
+    val t1 = floor(if (abs(pe - we) <= 120) pe else min(pe, we))
+
+    // jarak GPS mentah seluruh rekaman (cara hitung sama dengan angka live)
+    var rawFull = 0.0
+    run {
+        var prev: GpsPoint? = null
+        for (q in pts) {
+            if (q.acc > 25f) continue
+            val pp = prev
+            if (pp != null) {
+                val c = cos(pp.lat * DEG)
+                val d = hypot((q.lon - pp.lon) * DEG * R_E * c, (q.lat - pp.lat) * DEG * R_E)
+                val dt = (q.t - pp.t) / 1000.0
+                val still = !q.spd.isNaN() && q.spd < 0.4f
+                if (dt > 0 && d / dt < 8.0 && !still) rawFull += d
+            }
+            prev = q
+        }
+    }
 
     val sLat = Series(pt, DoubleArray(pts.size) { pts[it].lat })
     val sLon = Series(pt, DoubleArray(pts.size) { pts[it].lon })
@@ -298,20 +330,35 @@ fun merge(phone: List<GpsPoint>, w: WatchData): MergeResult {
     }
 
     // 2) haluskan (Kalman maju + mundur)
-    val (fx, fy) = kalman(t, ix, iy, 0 until n, 3.0, 8.0)
-    val (bx, by) = kalman(t, ix, iy, n - 1 downTo 0, 3.0, 8.0)
+    val (fx, fy) = kalman(t, ix, iy, 0 until n, 3.0, 5.0)
+    val (bx, by) = kalman(t, ix, iy, n - 1 downTo 0, 3.0, 5.0)
     val x = DoubleArray(n) { (fx[it] + bx[it]) / 2 }
     val y = DoubleArray(n) { (fy[it] + by[it]) / 2 }
 
     // 3) jarak, abaikan getaran < 1 m
-    val dist = DoubleArray(n)
-    var cum = 0.0
-    var ax = x[0]
-    var ay = y[0]
-    for (i in 1 until n) {
-        val d = hypot(x[i] - ax, y[i] - ay)
-        if (d >= 1.0 || i == n - 1) { cum += d; ax = x[i]; ay = y[i] }
-        dist[i] = cum
+    fun cumDist(xs: DoubleArray, ys: DoubleArray): DoubleArray {
+        val out = DoubleArray(n)
+        var cum = 0.0
+        var ax = xs[0]
+        var ay = ys[0]
+        for (i in 1 until n) {
+            val d = hypot(xs[i] - ax, ys[i] - ay)
+            if (d >= 1.0 || i == n - 1) { cum += d; ax = xs[i]; ay = ys[i] }
+            out[i] = cum
+        }
+        return out
+    }
+    val distSmooth = cumDist(x, y)
+    val distRaw = cumDist(ix, iy)
+    val dist = when (mode) {
+        DIST_RAW -> distRaw.copyOf()
+        DIST_WATCH -> {
+            val base = distSmooth.copyOf()
+            val f = if (watchDistM > 0 && base[n - 1] > 0) watchDistM / base[n - 1] else 1.0
+            for (i in 0 until n) base[i] *= f
+            base
+        }
+        else -> distSmooth.copyOf()
     }
     val outLat = DoubleArray(n) { lat0 + y[it] / (R_E * DEG) }
     val outLon = DoubleArray(n) { lon0 + x[it] / (R_E * DEG * cosL) }
@@ -394,7 +441,10 @@ fun merge(phone: List<GpsPoint>, w: WatchData): MergeResult {
         spikes = spikes, startDiffS = ws - ps, hrCover = hrCount.toDouble() / n,
         hasHr = hrCount > 0, hasCad = spm.any { !it.isNaN() },
         maxSpeed = speed.maxOrNull() ?: 0.0,
-        state = state, runS = runS, walkS = walkS, idleS = idleS
+        state = state, runS = runS, walkS = walkS, idleS = idleS,
+        distMode = mode, smoothDistM = distSmooth[n - 1], rawCleanDistM = distRaw[n - 1],
+        rawFullDistM = rawFull, watchDistM = watchDistM,
+        trimStartS = t0 - ps, trimEndS = pe - t1
     )
 }
 

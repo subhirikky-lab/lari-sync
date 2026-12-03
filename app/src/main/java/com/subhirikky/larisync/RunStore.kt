@@ -71,6 +71,8 @@ class RunStore(ctx: Context) {
 
     fun saveTcx(id: String, text: String) = tcxFile(id).writeText(text)
 
+    fun files(id: String): List<File> = listOf(csv(id), tcxFile(id), meta(id)).filter { it.exists() }
+
     fun tcx(id: String): String? = tcxFile(id).takeIf { it.exists() }?.readText()
 
     fun points(id: String): List<GpsPoint> {

@@ -93,6 +93,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -159,6 +160,24 @@ fun openInBrowser(ctx: Context, url: String) {
         ctx.startActivity(i)
     } catch (e: Exception) {
         openUrl(ctx, url)
+    }
+}
+
+/** Kirim file mentah rekaman (CSV GPS + TCX gabungan) lewat WhatsApp/Email/Drive. */
+fun shareRun(ctx: Context, store: RunStore, id: String) {
+    val uris = ArrayList<Uri>()
+    for (f in store.files(id)) uris.add(FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", f))
+    if (uris.isEmpty()) { toast(ctx, "Nggak ada file buat dikirim"); return }
+    val i = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+        type = "*/*"
+        putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+        putExtra(Intent.EXTRA_SUBJECT, "Data lari $id")
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    try {
+        ctx.startActivity(Intent.createChooser(i, "Kirim data lari"))
+    } catch (e: Exception) {
+        toast(ctx, "Gagal kirim: ${e.message}")
     }
 }
 
@@ -699,6 +718,11 @@ fun DetailScreen(id: String, store: RunStore, strava: Strava, onBack: () -> Unit
     var result by remember { mutableStateOf<MergeResult?>(null) }
     var askDelete by remember { mutableStateOf(false) }
     var openedStrava by remember { mutableStateOf(false) }
+    val prefs = remember { ctx.getSharedPreferences("settings", Context.MODE_PRIVATE) }
+    var distMode by remember { mutableIntStateOf(prefs.getInt("distMode", DIST_SMOOTH)) }
+    var lastPts by remember { mutableStateOf<List<GpsPoint>?>(null) }
+    var lastWd by remember { mutableStateOf<WatchData?>(null) }
+    var lastAct by remember { mutableStateOf<StravaActivity?>(null) }
     val savedTcx = remember(meta) { store.tcx(id) }
     val m = meta
 
@@ -725,7 +749,10 @@ fun DetailScreen(id: String, store: RunStore, strava: Strava, onBack: () -> Unit
                 say("Ketemu \"${best.name}\" — lagi digabung… ⚙️")
                 val wd = strava.watchData(best)
                 if (wd.hr == null) throw IllegalStateException("Aktivitas \"${best.name}\" nggak punya data HR.")
-                val r = withContext(Dispatchers.Default) { merge(pts, wd) }
+                lastPts = pts
+                lastWd = wd
+                lastAct = best
+                val r = withContext(Dispatchers.Default) { merge(pts, wd, distMode, best.distM) }
                 val tcx = withContext(Dispatchers.Default) { buildTcx(r) }
                 withContext(Dispatchers.IO) {
                     store.saveTcx(id, tcx)
@@ -738,6 +765,25 @@ fun DetailScreen(id: String, store: RunStore, strava: Strava, onBack: () -> Unit
                 say(e.message ?: "Ada error", true)
             } finally {
                 busy = false
+            }
+        }
+    }
+
+    fun changeMode(newMode: Int) {
+        val pts = lastPts ?: return
+        val wd = lastWd ?: return
+        val act = lastAct ?: return
+        distMode = newMode
+        prefs.edit().putInt("distMode", newMode).apply()
+        scope.launch {
+            try {
+                val r = withContext(Dispatchers.Default) { merge(pts, wd, newMode, act.distM) }
+                val tcx = withContext(Dispatchers.Default) { buildTcx(r) }
+                withContext(Dispatchers.IO) { store.saveTcx(id, tcx) }
+                result = r
+                say("Jarak diganti: ${fmtKm(r.dist.last())} ✅")
+            } catch (e: Exception) {
+                say(e.message ?: "Ada error", true)
             }
         }
     }
@@ -904,6 +950,40 @@ fun DetailScreen(id: String, store: RunStore, strava: Strava, onBack: () -> Unit
                 Text("${r.spikes} titik GPS loncat dibuang", color = Mut, fontSize = 12.sp)
             }
             Glass {
+                Text("Sumber jarak", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Black)
+                Text("Pilih yang paling cocok sama jarak aslinya. Pilihan diingat buat lari berikutnya.", color = Mut, fontSize = 13.sp)
+                Spacer(Modifier.height(10.dp))
+                listOf(
+                    Triple(DIST_SMOOTH, "📡 GPS HP (dibersihkan)", r.smoothDistM),
+                    Triple(DIST_RAW, "📍 GPS HP (tanpa perataan)", r.rawCleanDistM),
+                    Triple(DIST_WATCH, "⌚ Samakan dengan jam", r.watchDistM)
+                ).forEach { (mode, label, d) ->
+                    val sel = distMode == mode
+                    val shape = RoundedCornerShape(16.dp)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                            .clip(shape)
+                            .background(if (sel) Lime.copy(alpha = 0.14f) else Card2C.copy(alpha = 0.6f))
+                            .border(1.dp, if (sel) Lime else Color.Transparent, shape)
+                            .clickable(enabled = !busy && d > 0) { changeMode(mode) }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(label, color = if (sel) Lime else Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        Text(if (d > 0) fmtKm(d) else "–", color = if (sel) Lime else Ink, fontSize = 16.sp, fontWeight = FontWeight.Black)
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text("Rincian", color = Mut, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text("• GPS HP mentah (seluruh rekaman, = angka live): ${fmtKm(r.rawFullDistM)}", color = Mut, fontSize = 13.sp)
+                Text("• Rekaman HP dipotong: awal ${fmtDur(r.trimStartS)}, akhir ${fmtDur(r.trimEndS)}", color = Mut, fontSize = 13.sp)
+                Text("• Titik GPS loncat dibuang: ${r.spikes}", color = Mut, fontSize = 13.sp)
+                Spacer(Modifier.height(12.dp))
+                GhostButton("📤 Kirim data mentah (buat kalibrasi)", color = Purple) { shareRun(ctx, store, id) }
+            }
+            Glass {
                 Text("Aktivitas", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Black)
                 Text("Dideteksi dari kecepatan GPS + cadence jam", color = Mut, fontSize = 13.sp)
                 Spacer(Modifier.height(12.dp))
@@ -975,6 +1055,11 @@ fun DetailScreen(id: String, store: RunStore, strava: Strava, onBack: () -> Unit
             }
         }
 
+        if (r == null) {
+            TextButton(onClick = { shareRun(ctx, store, id) }, modifier = Modifier.fillMaxWidth()) {
+                Text("📤 Kirim data mentah rekaman ini", color = Mut)
+            }
+        }
         TextButton(onClick = { askDelete = true }, modifier = Modifier.fillMaxWidth()) {
             Text("Hapus rekaman ini dari HP", color = Mut)
         }
