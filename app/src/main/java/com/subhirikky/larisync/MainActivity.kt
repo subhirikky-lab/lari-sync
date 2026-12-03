@@ -750,7 +750,7 @@ fun DetailScreen(id: String, store: RunStore, strava: Strava, onBack: () -> Unit
         scope.launch {
             try {
                 val name = mm.matchName.ifBlank { "Lari" }
-                val desc = "GPS: HP Android · HR & cadence: Redmi Watch 5 Lite · via LariSync ⚡"
+                val desc = strava.description
                 val aid = strava.upload(tcx, name, desc, "larisync-$id.tcx")
                 withContext(Dispatchers.IO) { store.setStrava(id, aid) }
                 meta = store.get(id)
@@ -1164,6 +1164,7 @@ fun SetupScreen(strava: Strava, refresh: Int, onBack: () -> Unit) {
     var cid by remember { mutableStateOf(strava.clientId) }
     var secret by remember { mutableStateOf(strava.clientSecret) }
     var conn by remember(refresh) { mutableStateOf(strava.connected) }
+    var desc by remember { mutableStateOf(strava.description) }
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = Lime, unfocusedBorderColor = Card2C,
         focusedTextColor = Ink, unfocusedTextColor = Ink, cursorColor = Lime,
@@ -1227,6 +1228,33 @@ fun SetupScreen(strava: Strava, refresh: Int, onBack: () -> Unit) {
                     strava.clientId = cid
                     strava.clientSecret = secret
                     openInBrowser(ctx, strava.authUrl())
+                }
+            }
+        }
+
+        Glass {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("✍️", fontSize = 26.sp)
+                Spacer(Modifier.width(10.dp))
+                Text("Keterangan di Strava", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Black)
+            }
+            Text("Teks ini muncul di bawah judul aktivitas tiap kali upload. Kosongkan kalau nggak mau ada keterangan.", color = Mut, fontSize = 14.sp)
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = desc, onValueChange = { desc = it },
+                label = { Text("Keterangan") },
+                colors = fieldColors, modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                GhostButton("Reset", Modifier.weight(1f), color = Mut) {
+                    desc = Strava.DEFAULT_DESC
+                    strava.description = desc
+                    toast(ctx, "Keterangan dikembalikan ke awal")
+                }
+                GhostButton("Simpan ✅", Modifier.weight(1f), color = Lime) {
+                    strava.description = desc.trim()
+                    toast(ctx, "Keterangan disimpan")
                 }
             }
         }

@@ -32,6 +32,7 @@ class Strava(ctx: Context) {
 
     companion object {
         const val REDIRECT = "larisync://localhost"
+        const val DEFAULT_DESC = "via aplikasi lari buatan saya 🏃⚡"
         private const val API = "https://www.strava.com/api/v3"
         private const val TOKEN_URL = "https://www.strava.com/oauth/token"
         private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
@@ -46,6 +47,11 @@ class Strava(ctx: Context) {
     var clientSecret: String
         get() = p.getString("secret", "") ?: ""
         set(v) { p.edit().putString("secret", v.trim()).apply() }
+
+    /** Keterangan yang ditulis di aktivitas Strava saat upload (bisa diubah di Setup). */
+    var description: String
+        get() = p.getString("desc", null) ?: DEFAULT_DESC
+        set(v) { p.edit().putString("desc", v).apply() }
 
     val connected: Boolean get() = !(p.getString("refresh", null).isNullOrEmpty())
     val athlete: String get() = p.getString("athlete", "") ?: ""
